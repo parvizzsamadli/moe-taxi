@@ -21,7 +21,12 @@ async def start_handler(message: Message):
         "Сервис заказа такси в городе Облучье.\n\n"
         "Нажмите /order, чтобы заказать поездку."
     )
-
+@dp.message(Command("order"))
+async def order_handler(message: Message):
+    await message.answer(
+        "🚕 Заказ такси\n\n"
+        "Напишите адрес, откуда вас забрать."
+    )
 
 @dp.message()
 async def other_messages(message: Message):
