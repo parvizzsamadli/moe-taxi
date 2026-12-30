@@ -22,7 +22,9 @@ async def start_handler(message: Message):
     await message.answer(
         "🚕 Добро пожаловать в «Моё Такси»!\n\n"
         "Сервис заказа такси в городе Облучье.\n\n"
-        "Нажмите /order, чтобы заказать поездку."
+        "Команды:\n"
+        "/order — заказать такси\n"
+        "/cancel — отменить заказ"
     )
 
 
@@ -42,7 +44,7 @@ async def cancel_handler(message: Message):
 
     if user_id in orders:
         del orders[user_id]
-        await message.answer("❌ Ваш заказ отменён.")
+        await message.answer("❌ Заказ отменён.")
     else:
         await message.answer("У вас нет активного заказа.")
 
@@ -50,29 +52,60 @@ async def cancel_handler(message: Message):
 @dp.message()
 async def get_address(message: Message):
     user_id = message.from_user.id
+    text = message.text
 
-    if user_id in orders and orders[user_id]["step"] == "from":
-        orders[user_id]["from"] = message.text
+    if user_id not in orders:
+        await message.answer("Чтобы заказать такси, напишите /order.")
+        return
+
+    if not text:
+        await message.answer("Пожалуйста, отправьте адрес текстом.")
+        return
+
+    if orders[user_id]["step"] == "from":
+        orders[user_id]["from"] = text
         orders[user_id]["step"] = "to"
 
         await message.answer(
             "📍 Адрес отправления сохранён!\n\n"
-            "Теперь напишите, куда вас отвезти."
+            "Теперь напишите адрес назначения."
         )
         return
 
-    if user_id in orders and orders[user_id]["step"] == "to":
-        orders[user_id]["to"] = message.text
+    if orders[user_id]["step"] == "to":
+        orders[user_id]["to"] = text
+        orders[user_id]["step"] = "confirm"
 
         await message.answer(
-            "✅ Адрес назначения сохранён!\n\n"
+            "🚕 Проверьте маршрут:\n\n"
             f"Откуда: {orders[user_id]['from']}\n"
             f"Куда: {orders[user_id]['to']}\n\n"
-            "Ваш маршрут записан."
+            "Напишите /confirm для подтверждения\n"
+            "или /cancel для отмены."
         )
-
-        del orders[user_id]
         return
+
+
+@dp.message(Command("confirm"))
+async def confirm_handler(message: Message):
+    user_id = message.from_user.id
+
+    if user_id not in orders:
+        await message.answer("У вас нет активного заказа.")
+        return
+
+    if orders[user_id]["step"] != "confirm":
+        await message.answer("Сначала укажите оба адреса.")
+        return
+
+    await message.answer(
+        "✅ Маршрут подтверждён!\n\n"
+        f"Откуда: {orders[user_id]['from']}\n"
+        f"Куда: {orders[user_id]['to']}\n\n"
+        "Пока заказ записан только в боте."
+    )
+
+    del orders[user_id]
 
 
 async def main():
