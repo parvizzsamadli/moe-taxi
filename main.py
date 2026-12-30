@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 
@@ -11,7 +12,8 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
 bot = Bot(token=TOKEN)
-dp = Dispatcher() 
+dp = Dispatcher()
+
 orders = {}
 
 
@@ -22,15 +24,18 @@ async def start_handler(message: Message):
         "Сервис заказа такси в городе Облучье.\n\n"
         "Нажмите /order, чтобы заказать поездку."
     )
+
+
 @dp.message(Command("order"))
 async def order_handler(message: Message):
+    orders[message.from_user.id] = {"step": "from"}
+
     await message.answer(
         "🚕 Заказ такси\n\n"
         "Напишите адрес, откуда вас забрать."
     )
 
-@dp.message()
-@dp.message()
+
 @dp.message()
 async def get_address(message: Message):
     user_id = message.from_user.id
@@ -38,6 +43,7 @@ async def get_address(message: Message):
     if user_id in orders and orders[user_id]["step"] == "from":
         orders[user_id]["from"] = message.text
         orders[user_id]["step"] = "to"
+
         await message.answer(
             "📍 Адрес отправления сохранён!\n\n"
             "Теперь напишите, куда вас отвезти."
@@ -46,12 +52,14 @@ async def get_address(message: Message):
 
     if user_id in orders and orders[user_id]["step"] == "to":
         orders[user_id]["to"] = message.text
+
         await message.answer(
             "✅ Адрес назначения сохранён!\n\n"
             f"Откуда: {orders[user_id]['from']}\n"
             f"Куда: {orders[user_id]['to']}\n\n"
             "Ваш маршрут записан."
         )
+
         del orders[user_id]
         return
 
