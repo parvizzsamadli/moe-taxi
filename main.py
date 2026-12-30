@@ -31,6 +31,7 @@ async def order_handler(message: Message):
 
 @dp.message()
 @dp.message()
+@dp.message()
 async def get_address(message: Message):
     user_id = message.from_user.id
 
@@ -41,6 +42,17 @@ async def get_address(message: Message):
             "📍 Адрес отправления сохранён!\n\n"
             "Теперь напишите, куда вас отвезти."
         )
+        return
+
+    if user_id in orders and orders[user_id]["step"] == "to":
+        orders[user_id]["to"] = message.text
+        await message.answer(
+            "✅ Адрес назначения сохранён!\n\n"
+            f"Откуда: {orders[user_id]['from']}\n"
+            f"Куда: {orders[user_id]['to']}\n\n"
+            "Ваш маршрут записан."
+        )
+        del orders[user_id]
         return
 
 
