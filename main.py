@@ -30,11 +30,18 @@ async def order_handler(message: Message):
     )
 
 @dp.message()
-async def other_messages(message: Message):
-    await message.answer(
-        "Я пока учусь работать. 🚕\n"
-        "Напишите /start, чтобы открыть меню."
-    )
+@dp.message()
+async def get_address(message: Message):
+    user_id = message.from_user.id
+
+    if user_id in orders and orders[user_id]["step"] == "from":
+        orders[user_id]["from"] = message.text
+        orders[user_id]["step"] = "to"
+        await message.answer(
+            "📍 Адрес отправления сохранён!\n\n"
+            "Теперь напишите, куда вас отвезти."
+        )
+        return
 
 
 async def main():
