@@ -36,8 +36,15 @@ async def order_handler(message: Message):
     )
 
 
-@dp.message()
-async def get_address(message: Message):
+@dp.message(Command("cancel"))
+async def cancel_handler(message: Message):
+    user_id = message.from_user.id
+
+    if user_id in orders:
+        del orders[user_id]
+        await message.answer("❌ Ваш заказ отменён.")
+    else:
+        await message.answer("У вас нет активного заказа.")
     user_id = message.from_user.id
 
     if user_id in orders and orders[user_id]["step"] == "from":
