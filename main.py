@@ -45,6 +45,10 @@ async def cancel_handler(message: Message):
         await message.answer("❌ Ваш заказ отменён.")
     else:
         await message.answer("У вас нет активного заказа.")
+
+
+@dp.message()
+async def get_address(message: Message):
     user_id = message.from_user.id
 
     if user_id in orders and orders[user_id]["step"] == "from":
