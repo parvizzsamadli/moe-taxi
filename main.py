@@ -15,7 +15,8 @@ bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
 orders = {}
-
+drivers = {}
+driver_requests = {}
 
 @dp.message(CommandStart())
 async def start_handler(message: Message):
@@ -48,9 +49,45 @@ async def cancel_handler(message: Message):
     else:
         await message.answer("У вас нет активного заказа.")
 
+@dp.message()
+@dp.message(lambda message: message.from_user.id in driver_requests)
+    user_id = message.from_user.id
+    
+    if user_id not in driver_requests:
+    return
+    
+    text = message.text
+    
+    if not text:
+    await message.answer("Отправьте данные текстом.")
+    return
+    
+    if driver_requests[user_id]["step"] == "name":
+    driver_requests[user_id]["name"] = text
+    driver_requests[user_id]["step"] = "phone"
+    
+    await message.answer(
+    "📱 Теперь отправьте ваш номер телефона."
+    )
+    return
 
 @dp.message()
 async def get_address(message: Message):
+    @dp.message(Command("driver"))
+        async def driver_handler(message: Message):
+        user_id = message.from_user.id
+        
+        if user_id in drivers:
+        await message.answer("Вы уже зарегистрированы как водитель.")
+        return
+        
+        driver_requests[user_id] = {"step": "name"}
+        
+        await message.answer(
+        "🚕 Регистрация водителя MOE TAXI\n\n"
+        "Для начала напишите ваше ФИО."
+        )
+    
     user_id = message.from_user.id
     text = message.text
 
