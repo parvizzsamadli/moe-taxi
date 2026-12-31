@@ -162,43 +162,73 @@ async def driver_registration(message: Message):
 @dp.callback_query(lambda c: c.data and c.data.startswith(("approve_", "reject_")))
 async def driver_decision(callback: CallbackQuery):
 
-    if callback.from_user.id != ADMIN_ID:
-        await callback.answer("У вас нет прав администратора.", show_alert=True)
-        return
+if callback.from_user.id != ADMIN_ID:
+await callback.answer("У вас нет прав администратора.", show_alert=True)
+return
 
-    action, user_id = callback.data.split("_")
-    user_id = int(user_id)
+action, user_id = callback.data.split("_")
+user_id = int(user_id)
 
-    if user_id not in driver_requests:
-        await callback.answer("Заявка уже обработана.")
-        return
+if user_id not in driver_requests:
+await callback.answer("Заявка уже обработана.")
+return
 
-    data = driver_requests[user_id]
+data = driver_requests[user_id]
 
-    if action == "approve":
-        drivers[user_id] = data.copy()
-        drivers[user_id]["status"] = "approved"
+if action == "approve":
+await db_pool.execute(
+"""
+INSERT INTO drivers
+(user_id, name, phone, car, car_number, status)
+VALUES ($1, $2, $3, $4, $5, 'approved')
+ON CONFLICT (user_id) DO UPDATE SET
+name = EXCLUDED.name,
+phone = EXCLUDED.phone,
+car = EXCLUDED.car,
+car_number = EXCLUDED.car_number,
+status = 'approved'
+""",
+user_id,
+data["name"],
+data["phone"],
+data["car"],
+data["number"]
+)
 
-        await bot.send_message(
-            user_id,
-            "✅ Ваша регистрация в MOE TAXI одобрена!\n\n"
-            "Для получения заказов необходимо активировать доступ."
-        )
+drivers[user_id] = data.copy()
+drivers[user_id]["status"] = "approved"
 
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer("✅ Водитель одобрен.")
+await db_pool.execute(
+"DELETE FROM driver_requests WHERE user_id = $1",
+user_id
+)
 
-    elif action == "reject":
-        await bot.send_message(
-            user_id,
-            "❌ Ваша заявка на регистрацию отклонена."
-        )
+await bot.send_message(
+user_id,
+"✅ Ваша регистрация в MOE TAXI одобрена!\n\n"
+"Для получения заказов необходимо активировать доступ."
+)
 
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer("❌ Заявка отклонена.")
+await callback.message.edit_reply_markup(reply_markup=None)
+await callback.message.answer("✅ Водитель одобрен.")
 
-    del driver_requests[user_id]
-    await callback.answer()
+elif action == "reject":
+await db_pool.execute(
+"DELETE FROM driver_requests WHERE user_id = $1",
+user_id
+)
+
+await bot.send_message(
+user_id,
+"❌ Ваша заявка на регистрацию отклонена."
+)
+
+await callback.message.edit_reply_markup(reply_markup=None)
+await callback.message.answer("❌ Заявка отклонена.")
+
+del driver_requests[user_id]
+await callback.answer()
+
 @dp.message(Command("confirm"))
 async def confirm_handler(message: Message):
     user_id = message.from_user.id
