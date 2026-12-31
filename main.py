@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 
@@ -18,25 +19,22 @@ orders = {}
 drivers = {}
 driver_requests = {}
 
+
 @dp.message(CommandStart())
 async def start_handler(message: Message):
     await message.answer(
-        "🚕 Добро пожаловать в «Моё Такси»!\n\n"
+        "🚕 Добро пожаловать в MOE TAXI!\n\n"
         "Сервис заказа такси в городе Облучье.\n\n"
-        "Команды:\n"
         "/order — заказать такси\n"
-        "/cancel — отменить заказ"
+        "/cancel — отменить заказ\n"
+        "/driver — стать водителем"
     )
 
 
 @dp.message(Command("order"))
 async def order_handler(message: Message):
     orders[message.from_user.id] = {"step": "from"}
-
-    await message.answer(
-        "🚕 Заказ такси\n\n"
-        "Напишите адрес, откуда вас забрать."
-    )
+    await message.answer("🚕 Напишите адрес, откуда вас забрать.")
 
 
 @dp.message(Command("cancel"))
@@ -49,45 +47,97 @@ async def cancel_handler(message: Message):
     else:
         await message.answer("У вас нет активного заказа.")
 
-@dp.message()
-@dp.message(lambda message: message.from_user.id in driver_requests)
+
+@dp.message(Command("driver"))
+async def driver_handler(message: Message):
     user_id = message.from_user.id
-    
-    if user_id not in driver_requests:
-    return
-    
+
+    if user_id in drivers:
+        await message.answer("Вы уже зарегистрированы как водитель.")
+        return
+
+    if user_id in driver_requests:
+        await message.answer("Ваша заявка уже заполняется или ожидает проверки.")
+        return
+
+    driver_requests[user_id] = {"step": "name"}
+    await message.answer("🚕 Регистрация водителя MOE TAXI\n\nНапишите ваше ФИО.")
+
+
+@dp.message(lambda message: message.from_user.id in driver_requests)
+async def driver_registration(message: Message):
+    user_id = message.from_user.id
     text = message.text
-    
+
     if not text:
-    await message.answer("Отправьте данные текстом.")
-    return
-    
-    if driver_requests[user_id]["step"] == "name":
-    driver_requests[user_id]["name"] = text
-    driver_requests[user_id]["step"] = "phone"
-    
+        await message.answer("Отправьте данные текстом.")
+        return
+
+    data = driver_requests[user_id]
+
+    if data["step"] == "name":
+        data["name"] = text
+        data["step"] = "phone"
+        await message.answer("📱 Отправьте номер телефона.")
+        return
+
+    if data["step"] == "phone":
+        data["phone"] = text
+        data["step"] = "car"
+        await message.answer("🚗 Укажите марку и модель автомобиля.")
+        return
+
+    if data["step"] == "car":
+        data["car"] = text
+        data["step"] = "number"
+        await message.answer("🔢 Укажите государственный номер автомобиля.")
+        return
+
+    if data["step"] == "number":
+        data["number"] = text
+
+        await bot.send_message(
+            ADMIN_ID,
+            "🚕 Новая заявка водителя MOE TAXI!\n\n"
+            f"ФИО: {data['name']}\n"
+            f"Телефон: {data['phone']}\n"
+            f"Автомобиль: {data['car']}\n"
+            f"Номер: {data['number']}\n"
+            f"Telegram ID: {user_id}"
+        )
+
+        data["step"] = "pending"
+
+        await message.answer(
+            "✅ Заявка отправлена администратору!\n"
+            "Ожидайте подтверждения."
+        )
+
+
+@dp.message(Command("confirm"))
+async def confirm_handler(message: Message):
+    user_id = message.from_user.id
+
+    if user_id not in orders:
+        await message.answer("У вас нет активного заказа.")
+        return
+
+    if orders[user_id]["step"] != "confirm":
+        await message.answer("Сначала укажите оба адреса.")
+        return
+
     await message.answer(
-    "📱 Теперь отправьте ваш номер телефона."
+        "✅ Маршрут подтверждён!\n\n"
+        f"Откуда: {orders[user_id]['from']}\n"
+        f"Куда: {orders[user_id]['to']}\n\n"
+        "Пока заказ записан только в боте."
     )
-    return
+
+    del orders[user_id]
+
 
 @dp.message()
 async def get_address(message: Message):
-    @dp.message(Command("driver"))
-        async def driver_handler(message: Message):
-        user_id = message.from_user.id
-        
-        if user_id in drivers:
-        await message.answer("Вы уже зарегистрированы как водитель.")
-        return
-        
-        driver_requests[user_id] = {"step": "name"}
-        
-        await message.answer(
-        "🚕 Регистрация водителя MOE TAXI\n\n"
-        "Для начала напишите ваше ФИО."
-        )
-    
     user_id = message.from_user.id
     text = message.text
 
@@ -120,29 +170,6 @@ async def get_address(message: Message):
             "Напишите /confirm для подтверждения\n"
             "или /cancel для отмены."
         )
-        return
-
-
-@dp.message(Command("confirm"))
-async def confirm_handler(message: Message):
-    user_id = message.from_user.id
-
-    if user_id not in orders:
-        await message.answer("У вас нет активного заказа.")
-        return
-
-    if orders[user_id]["step"] != "confirm":
-        await message.answer("Сначала укажите оба адреса.")
-        return
-
-    await message.answer(
-        "✅ Маршрут подтверждён!\n\n"
-        f"Откуда: {orders[user_id]['from']}\n"
-        f"Куда: {orders[user_id]['to']}\n\n"
-        "Пока заказ записан только в боте."
-    )
-
-    del orders[user_id]
 
 
 async def main():
