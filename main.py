@@ -122,6 +122,25 @@ async def driver_registration(message: Message):
     if data["step"] == "number":
         data["number"] = text
 
+        await db_pool.execute(
+    """
+    INSERT INTO driver_requests
+    (user_id, name, phone, car, car_number, status)
+    VALUES ($1, $2, $3, $4, $5, 'pending')
+    ON CONFLICT (user_id) DO UPDATE SET
+        name = EXCLUDED.name,
+        phone = EXCLUDED.phone,
+        car = EXCLUDED.car,
+        car_number = EXCLUDED.car_number,
+        status = 'pending'
+    """,
+    user_id,
+    data["name"],
+    data["phone"],
+    data["car"],
+    data["number"]
+)
+
         await bot.send_message(
             ADMIN_ID,
     "🚕 Новая заявка водителя MOE TAXI!\n\n"
