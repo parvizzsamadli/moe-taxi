@@ -1,4 +1,3 @@
-
 import asyncio
 import os
 
@@ -10,6 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = 8102873737
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
