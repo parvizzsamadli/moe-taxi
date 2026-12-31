@@ -18,6 +18,21 @@ dp = Dispatcher()
 orders = {}
 drivers = {}
 driver_requests = {}
+def driver_keyboard(user_id):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Одобрить",
+                    callback_data=f"approve_{user_id}"
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отклонить",
+                    callback_data=f"reject_{user_id}"
+                )
+            ]
+        ]
+    )
 
 
 @dp.message(CommandStart())
