@@ -1,7 +1,7 @@
 
 import asyncio
 import os
-
+import asyncpg
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
@@ -14,6 +14,17 @@ ADMIN_ID = 8102873737
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
+db_pool = None
+
+async def connect_db():
+    global db_pool
+    database_url = os.getenv("DATABASE_URL")
+
+    if not database_url:
+        raise RuntimeError("DATABASE_URL не найден")
+
+    db_pool = await asyncpg.create_pool(database_url)
+    print("PostgreSQL подключён!")
 
 orders = {}
 drivers = {}
@@ -225,11 +236,10 @@ async def get_address(message: Message):
             "Напишите /confirm для подтверждения\n"
             "или /cancel для отмены."
         )
-
-
+        
 async def main():
+    await connect_db()
     await dp.start_polling(bot)
-
 
 if __name__ == "__main__":
     asyncio.run(main())
