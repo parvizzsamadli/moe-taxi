@@ -615,7 +615,7 @@ async def accept_order(callback: CallbackQuery):
         "✅ Вы приняли заказ!\n\n"
         f"Откуда: {order['from_address']}\n"
         f"Куда: {order['to_address']}\n\n"
-        f"Пассажир: {order['passenger_phone']}\n\n"
+        f"Телефон пассажир: {order['passenger_phone']}\n\n"
         "Свяжитесь с пассажиром и договоритесь о стоимости поездки."
     )
 
