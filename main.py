@@ -40,6 +40,19 @@ async def connect_db():
     db_pool = await asyncpg.create_pool(database_url)
     print("PostgreSQL подключён!")
 
+    await db_pool.execute("""
+        CREATE TABLE IF NOT EXISTS taxi_orders (
+            id BIGSERIAL PRIMARY KEY,
+            passenger_id BIGINT NOT NULL,
+            from_address TEXT NOT NULL,
+            to_address TEXT NOT NULL,
+            passenger_phone TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            accepted_by BIGINT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     driver_rows = await db_pool.fetch("SELECT * FROM drivers")
 
     for row in driver_rows:
@@ -97,6 +110,19 @@ def activation_keyboard(user_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def accept_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🚕 Принять заказ",
+                    callback_data=f"order_accept_{order_id}",
+                )
+            ]
+        ]
+    )
+
+
 @dp.message(CommandStart())
 async def start_handler(message: Message):
     await message.answer(
@@ -123,7 +149,22 @@ async def cancel_handler(message: Message):
 
     if user_id in orders:
         del orders[user_id]
-        await message.answer("❌ Заказ отменён.")
+        await message.answer("❌ Заполнение заказа отменено.")
+        return
+
+    row = await db_pool.fetchrow(
+        """
+        UPDATE taxi_orders
+        SET status = 'cancelled'
+        WHERE passenger_id = $1
+          AND status = 'pending'
+        RETURNING id
+        """,
+        user_id,
+    )
+
+    if row:
+        await message.answer("❌ Ваш заказ отменён.")
     else:
         await message.answer("У вас нет активного заказа.")
 
@@ -447,23 +488,156 @@ async def confirm_handler(message: Message):
     user_id = message.from_user.id
 
     if user_id not in orders:
-        await message.answer("У вас нет активного заказа.")
+        await message.answer("У вас нет оформляемого заказа.")
         return
 
-    if orders[user_id]["step"] != "confirm":
+    data = orders[user_id]
+
+    if data["step"] != "confirm":
         await message.answer(
-            "Сначала укажите оба адреса."
+            "Сначала укажите адреса и номер телефона."
         )
         return
 
-    await message.answer(
-        "✅ Маршрут подтверждён!\n\n"
-        f"Откуда: {orders[user_id]['from']}\n"
-        f"Куда: {orders[user_id]['to']}\n\n"
-        "Пока заказ записан только в боте."
+    order_id = await db_pool.fetchval(
+        """
+        INSERT INTO taxi_orders
+        (passenger_id, from_address, to_address, passenger_phone)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id
+        """,
+        user_id,
+        data["from"],
+        data["to"],
+        data["phone"],
     )
 
     del orders[user_id]
+
+    await message.answer(
+        "✅ Ваш заказ отправлен водителям MOE TAXI!\n\n"
+        f"Откуда: {data['from']}\n"
+        f"Куда: {data['to']}\n\n"
+        "Когда водитель примет заказ, вы получите его "
+        "имя и номер телефона.\n\n"
+        "Стоимость поездки вы обсудите напрямую с водителем."
+    )
+
+    active_drivers = await db_pool.fetch(
+        """
+        SELECT user_id
+        FROM drivers
+        WHERE status = 'active'
+        """
+    )
+
+    sent_count = 0
+
+    for driver in active_drivers:
+        try:
+            await bot.send_message(
+                driver["user_id"],
+                "🚕 НОВЫЙ ЗАКАЗ MOE TAXI!\n\n"
+                f"📍 Откуда: {data['from']}\n"
+                f"🏁 Куда: {data['to']}\n"
+                f"📱 Телефон пассажира: {data['phone']}\n\n"
+                "Нажмите кнопку, чтобы принять заказ.",
+                reply_markup=accept_order_keyboard(order_id),
+            )
+            sent_count += 1
+        except Exception as error:
+            print(
+                f"Не удалось отправить заказ водителю "
+                f"{driver['user_id']}: {error}"
+            )
+
+    if sent_count == 0:
+        await message.answer(
+            "⚠️ Сейчас нет доступных водителей. "
+            "Ваш заказ сохранён, но пока никому не доставлен."
+        )
+
+
+@dp.callback_query(
+    lambda callback: callback.data
+    and callback.data.startswith("order_accept_")
+)
+async def accept_order(callback: CallbackQuery):
+    driver_id = callback.from_user.id
+
+    driver = await db_pool.fetchrow(
+        """
+        SELECT name, phone, car, car_number
+        FROM drivers
+        WHERE user_id = $1 AND status = 'active'
+        """,
+        driver_id,
+    )
+
+    if driver is None:
+        await callback.answer(
+            "Вы не активированы как водитель.",
+            show_alert=True,
+        )
+        return
+
+    order_id = int(callback.data.split("_")[-1])
+
+    order = await db_pool.fetchrow(
+        """
+        UPDATE taxi_orders
+        SET status = 'accepted',
+            accepted_by = $2
+        WHERE id = $1
+          AND status = 'pending'
+        RETURNING passenger_id, from_address, to_address,
+                  passenger_phone
+        """,
+        order_id,
+        driver_id,
+    )
+
+    if order is None:
+        await callback.answer(
+            "❌ Этот заказ уже принял другой водитель "
+            "или он отменён.",
+            show_alert=True,
+        )
+        await callback.message.edit_reply_markup(
+            reply_markup=None
+        )
+        return
+
+    await callback.message.edit_reply_markup(
+        reply_markup=None
+    )
+
+    await callback.message.answer(
+        "✅ Вы приняли заказ!\n\n"
+        f"Откуда: {order['from_address']}\n"
+        f"Куда: {order['to_address']}\n\n"
+        f"Пассажир: {order['passenger_phone']}\n\n"
+        "Свяжитесь с пассажиром и договоритесь о стоимости поездки."
+    )
+
+    try:
+        await bot.send_message(
+            order["passenger_id"],
+            "🚕 Ваш заказ принят!\n\n"
+            f"Водитель: {driver['name']}\n"
+            f"Телефон водителя: {driver['phone']}\n"
+            f"Автомобиль: {driver['car']}\n"
+            f"Номер автомобиля: {driver['car_number']}\n\n"
+            "Свяжитесь с водителем, чтобы договориться "
+            "о стоимости поездки."
+        )
+    except Exception as error:
+        print(
+            f"Не удалось уведомить пассажира "
+            f"{order['passenger_id']}: {error}"
+        )
+
+    await callback.answer("Заказ закреплён за вами!")
 
 
 @dp.message()
@@ -479,13 +653,15 @@ async def get_address(message: Message):
 
     if not text:
         await message.answer(
-            "Пожалуйста, отправьте адрес текстом."
+            "Пожалуйста, отправьте данные текстом."
         )
         return
 
-    if orders[user_id]["step"] == "from":
-        orders[user_id]["from"] = text
-        orders[user_id]["step"] = "to"
+    data = orders[user_id]
+
+    if data["step"] == "from":
+        data["from"] = text
+        data["step"] = "to"
 
         await message.answer(
             "📍 Адрес отправления сохранён!\n\n"
@@ -493,17 +669,29 @@ async def get_address(message: Message):
         )
         return
 
-    if orders[user_id]["step"] == "to":
-        orders[user_id]["to"] = text
-        orders[user_id]["step"] = "confirm"
+    if data["step"] == "to":
+        data["to"] = text
+        data["step"] = "phone"
 
         await message.answer(
-            "🚕 Проверьте маршрут:\n\n"
-            f"Откуда: {orders[user_id]['from']}\n"
-            f"Куда: {orders[user_id]['to']}\n\n"
-            "Напишите /confirm для подтверждения\n"
+            "📱 Теперь отправьте свой номер телефона, "
+            "чтобы водитель мог с вами связаться."
+        )
+        return
+
+    if data["step"] == "phone":
+        data["phone"] = text
+        data["step"] = "confirm"
+
+        await message.answer(
+            "🚕 Проверьте ваш заказ:\n\n"
+            f"📍 Откуда: {data['from']}\n"
+            f"🏁 Куда: {data['to']}\n"
+            f"📱 Телефон: {data['phone']}\n\n"
+            "Напишите /confirm для отправки заказа водителям\n"
             "или /cancel для отмены."
         )
+        return
 
 
 async def main():
