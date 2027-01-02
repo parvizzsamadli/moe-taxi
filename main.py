@@ -18,6 +18,7 @@ load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 8102873737
+ADMIN_PHONE = os.getenv("ADMIN_PHONE", "").strip()
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN не найден")
@@ -40,6 +41,75 @@ def is_valid_phone(phone: str) -> bool:
     digits = re.sub(r"\D", "", phone)
 
     return 7 <= len(digits) <= 15
+
+
+def admin_call_keyboard():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📞 Позвонить администратору",
+                    callback_data="call_admin",
+                )
+            ]
+        ]
+    )
+
+
+def driver_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Одобрить",
+                    callback_data=f"approve_{user_id}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отклонить",
+                    callback_data=f"reject_{user_id}",
+                ),
+            ]
+        ]
+    )
+
+
+def activation_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🟢 Активировать",
+                    callback_data=f"activate_{user_id}",
+                )
+            ]
+        ]
+    )
+
+
+def accept_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🚕 Принять заказ",
+                    callback_data=f"order_accept_{order_id}",
+                )
+            ]
+        ]
+    )
+
+
+def accepted_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить заказ",
+                    callback_data=f"order_cancel_{order_id}",
+                )
+            ]
+        ]
+    )
 
 
 async def connect_db():
@@ -100,67 +170,12 @@ async def connect_db():
     print("Данные водителей загружены!")
 
 
-def driver_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Одобрить",
-                    callback_data=f"approve_{user_id}",
-                ),
-                InlineKeyboardButton(
-                    text="❌ Отклонить",
-                    callback_data=f"reject_{user_id}",
-                ),
-            ]
-        ]
-    )
-
-
-def activation_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🟢 Активировать",
-                    callback_data=f"activate_{user_id}",
-                )
-            ]
-        ]
-    )
-
-
-def accept_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🚕 Принять заказ",
-                    callback_data=f"order_accept_{order_id}",
-                )
-            ]
-        ]
-    )
-
-
-def accepted_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="❌ Отменить заказ",
-                    callback_data=f"order_cancel_{order_id}",
-                )
-            ]
-        ]
-    )
-
-
 async def send_order_to_drivers(
     order_id: int,
     from_address: str,
     to_address: str,
 ) -> int:
+
     order_status = await db_pool.fetchval(
         """
         SELECT status
@@ -211,6 +226,35 @@ async def send_order_to_drivers(
     return sent_count
 
 
+# =========================
+# КНОПКА ЗВОНКА АДМИНИСТРАТОРУ
+# =========================
+
+@dp.callback_query(
+    lambda callback: callback.data == "call_admin"
+)
+async def call_admin_handler(callback: CallbackQuery):
+
+    if not ADMIN_PHONE:
+        await callback.answer(
+            "Номер администратора пока не настроен.",
+            show_alert=True,
+        )
+        return
+
+    await bot.send_contact(
+        chat_id=callback.from_user.id,
+        phone_number=ADMIN_PHONE,
+        first_name="Администратор MOE TAXI",
+    )
+
+    await callback.answer("Контакт администратора отправлен.")
+
+
+# =========================
+# ГЛАВНОЕ МЕНЮ
+# =========================
+
 @dp.message(CommandStart())
 async def start_handler(message: Message):
     await message.answer(
@@ -218,16 +262,22 @@ async def start_handler(message: Message):
         "Сервис заказа такси в городе Облучье.\n\n"
         "/order — заказать такси\n"
         "/cancel — отменить заказ\n"
-        "/driver — стать водителем"
+        "/driver — стать водителем",
+        reply_markup=admin_call_keyboard(),
     )
 
+
+# =========================
+# ЗАКАЗ ТАКСИ
+# =========================
 
 @dp.message(Command("order"))
 async def order_handler(message: Message):
     orders[message.from_user.id] = {"step": "from"}
 
     await message.answer(
-        "🚕 Напишите адрес, откуда вас забрать."
+        "🚕 Напишите адрес, откуда вас забрать.",
+        reply_markup=admin_call_keyboard(),
     )
 
 
@@ -257,6 +307,10 @@ async def cancel_handler(message: Message):
         await message.answer("У вас нет активного заказа.")
 
 
+# =========================
+# РЕГИСТРАЦИЯ ВОДИТЕЛЯ
+# =========================
+
 @dp.message(Command("driver"))
 async def driver_handler(message: Message):
     user_id = message.from_user.id
@@ -266,18 +320,21 @@ async def driver_handler(message: Message):
 
         if status == "active":
             await message.answer(
-                "🟢 Вы уже активированы как водитель MOE TAXI."
+                "🟢 Вы уже активированы как водитель MOE TAXI.",
+                reply_markup=admin_call_keyboard(),
             )
         else:
             await message.answer(
                 "✅ Ваша регистрация одобрена.\n\n"
-                "Ожидайте активации администратора."
+                "Ожидайте активации администратора.",
+                reply_markup=admin_call_keyboard(),
             )
         return
 
     if user_id in driver_requests:
         await message.answer(
-            "Ваша заявка уже заполняется или ожидает проверки."
+            "Ваша заявка уже заполняется или ожидает проверки.",
+            reply_markup=admin_call_keyboard(),
         )
         return
 
@@ -285,9 +342,14 @@ async def driver_handler(message: Message):
 
     await message.answer(
         "🚕 Регистрация водителя MOE TAXI\n\n"
-        "Напишите ваше ФИО."
+        "Напишите ваше ФИО.",
+        reply_markup=admin_call_keyboard(),
     )
 
+
+# =========================
+# СПИСОК ВОДИТЕЛЕЙ ДЛЯ АКТИВАЦИИ
+# =========================
 
 @dp.message(Command("activate_list"))
 async def activate_list_handler(message: Message):
@@ -329,6 +391,10 @@ async def activate_list_handler(message: Message):
         )
 
 
+# =========================
+# ЗАПОЛНЕНИЕ ЗАЯВКИ ВОДИТЕЛЯ
+# =========================
+
 @dp.message(
     lambda message: message.from_user.id in driver_requests
 )
@@ -344,7 +410,8 @@ async def driver_registration(message: Message):
 
     if data["step"] == "pending":
         await message.answer(
-            "Ваша заявка уже отправлена. Ожидайте проверки."
+            "Ваша заявка уже отправлена. Ожидайте проверки.",
+            reply_markup=admin_call_keyboard(),
         )
         return
 
@@ -410,9 +477,14 @@ async def driver_registration(message: Message):
 
         await message.answer(
             "✅ Заявка отправлена администратору!\n"
-            "Ожидайте подтверждения."
+            "Ожидайте подтверждения.",
+            reply_markup=admin_call_keyboard(),
         )
 
+
+# =========================
+# ОДОБРЕНИЕ И ОТКЛОНЕНИЕ ЗАЯВОК
+# =========================
 
 @dp.callback_query(
     lambda callback: callback.data
@@ -484,7 +556,8 @@ async def driver_decision(callback: CallbackQuery):
         await bot.send_message(
             user_id,
             "✅ Ваша регистрация в MOE TAXI одобрена!\n\n"
-            "⏳ Ожидайте активации администратором."
+            "⏳ Ожидайте активации администратором.",
+            reply_markup=admin_call_keyboard(),
         )
 
         await callback.message.edit_reply_markup(
@@ -513,6 +586,10 @@ async def driver_decision(callback: CallbackQuery):
     driver_requests.pop(user_id, None)
     await callback.answer()
 
+
+# =========================
+# АКТИВАЦИЯ ВОДИТЕЛЯ
+# =========================
 
 @dp.callback_query(
     lambda callback: callback.data
@@ -557,7 +634,8 @@ async def activate_driver(callback: CallbackQuery):
     await bot.send_message(
         user_id,
         "🟢 Ваш доступ к MOE TAXI активирован!\n\n"
-        "Теперь вы можете выходить на линию."
+        "Теперь вы можете выходить на линию.",
+        reply_markup=admin_call_keyboard(),
     )
 
     await callback.message.edit_reply_markup(
@@ -569,6 +647,12 @@ async def activate_driver(callback: CallbackQuery):
     )
 
     await callback.answer("Водитель активирован!")
+
+
+# =========================
+# ПРОВЕРКА ЗАКАЗОВ
+# =========================
+
 @dp.message(Command("check"))
 async def check_order_handler(message: Message):
     if message.from_user.id != ADMIN_ID:
@@ -630,6 +714,11 @@ async def check_order_handler(message: Message):
         f"Доступных для рассылки: {len(available)}"
     )
 
+
+# =========================
+# ПОДТВЕРЖДЕНИЕ ЗАКАЗА
+# =========================
+
 @dp.message(Command("confirm"))
 async def confirm_handler(message: Message):
     user_id = message.from_user.id
@@ -675,7 +764,8 @@ async def confirm_handler(message: Message):
         f"Куда: {data['to']}\n\n"
         "Когда водитель примет заказ, вы получите его "
         "имя и номер телефона.\n\n"
-        "Стоимость поездки вы обсудите напрямую с водителем."
+        "Стоимость поездки вы обсудите напрямую с водителем.",
+        reply_markup=admin_call_keyboard(),
     )
 
     sent_count = await send_order_to_drivers(
@@ -687,9 +777,14 @@ async def confirm_handler(message: Message):
     if sent_count == 0:
         await message.answer(
             "⚠️ Сейчас нет доступных водителей. "
-            "Ваш заказ сохранён и ожидает водителя."
+            "Ваш заказ сохранён и ожидает водителя.",
+            reply_markup=admin_call_keyboard(),
         )
 
+
+# =========================
+# ПРИНЯТИЕ ЗАКАЗА ВОДИТЕЛЕМ
+# =========================
 
 @dp.callback_query(
     lambda callback: callback.data
@@ -770,7 +865,8 @@ async def accept_order(callback: CallbackQuery):
             f"Автомобиль: {driver['car']}\n"
             f"Номер автомобиля: {driver['car_number']}\n\n"
             "Свяжитесь с водителем, чтобы договориться "
-            "о стоимости поездки."
+            "о стоимости поездки.",
+            reply_markup=admin_call_keyboard(),
         )
     except Exception as error:
         print(
@@ -780,6 +876,10 @@ async def accept_order(callback: CallbackQuery):
 
     await callback.answer("Заказ закреплён за вами!")
 
+
+# =========================
+# ОТМЕНА ПРИНЯТОГО ЗАКАЗА
+# =========================
 
 @dp.callback_query(
     lambda callback: callback.data
@@ -830,7 +930,8 @@ async def cancel_accepted_order(callback: CallbackQuery):
 
     await callback.message.answer(
         "❌ Вы отменили принятый заказ.\n"
-        "Этот заказ больше не будет отправляться вам."
+        "Этот заказ больше не будет отправляться вам.",
+        reply_markup=admin_call_keyboard(),
     )
 
     try:
@@ -838,7 +939,8 @@ async def cancel_accepted_order(callback: CallbackQuery):
             order["passenger_id"],
             "⚠️ Водитель отменил ваш заказ.\n\n"
             "Мы снова ищем другого водителя. "
-            "Пожалуйста, ожидайте."
+            "Пожалуйста, ожидайте.",
+            reply_markup=admin_call_keyboard(),
         )
     except Exception as error:
         print(
@@ -857,7 +959,8 @@ async def cancel_accepted_order(callback: CallbackQuery):
             await bot.send_message(
                 order["passenger_id"],
                 "⚠️ Пока нет других доступных водителей.\n\n"
-                "Ваш заказ остаётся активным и ожидает водителя."
+                "Ваш заказ остаётся активным и ожидает водителя.",
+                reply_markup=admin_call_keyboard(),
             )
         except Exception as error:
             print(
@@ -867,6 +970,10 @@ async def cancel_accepted_order(callback: CallbackQuery):
     await callback.answer("Заказ отменён. Ищем другого водителя.")
 
 
+# =========================
+# ОБРАБОТКА АДРЕСОВ И ТЕЛЕФОНА
+# =========================
+
 @dp.message()
 async def get_address(message: Message):
     user_id = message.from_user.id
@@ -874,7 +981,8 @@ async def get_address(message: Message):
 
     if user_id not in orders:
         await message.answer(
-            "Чтобы заказать такси, напишите /order."
+            "Чтобы заказать такси, напишите /order.",
+            reply_markup=admin_call_keyboard(),
         )
         return
 
@@ -924,10 +1032,15 @@ async def get_address(message: Message):
             f"🏁 Куда: {data['to']}\n"
             f"📱 Телефон: {data['phone']}\n\n"
             "Напишите /confirm для отправки заказа водителям\n"
-            "или /cancel для отмены."
+            "или /cancel для отмены.",
+            reply_markup=admin_call_keyboard(),
         )
         return
 
+
+# =========================
+# ЗАПУСК БОТА
+# =========================
 
 async def main():
     await connect_db()
