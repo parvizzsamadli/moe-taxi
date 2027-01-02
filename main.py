@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 import re
@@ -61,6 +62,14 @@ async def connect_db():
             status TEXT NOT NULL DEFAULT 'pending',
             accepted_by BIGINT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    await db_pool.execute("""
+        CREATE TABLE IF NOT EXISTS taxi_order_rejections (
+            order_id BIGINT NOT NULL,
+            driver_id BIGINT NOT NULL,
+            PRIMARY KEY (order_id, driver_id)
         )
     """)
 
@@ -132,6 +141,74 @@ def accept_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def accepted_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить заказ",
+                    callback_data=f"order_cancel_{order_id}",
+                )
+            ]
+        ]
+    )
+
+
+async def send_order_to_drivers(
+    order_id: int,
+    from_address: str,
+    to_address: str,
+) -> int:
+    order_status = await db_pool.fetchval(
+        """
+        SELECT status
+        FROM taxi_orders
+        WHERE id = $1
+        """,
+        order_id,
+    )
+
+    if order_status != "pending":
+        return 0
+
+    active_drivers = await db_pool.fetch(
+        """
+        SELECT d.user_id
+        FROM drivers d
+        WHERE d.status = 'active'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM taxi_order_rejections r
+              WHERE r.order_id = $1
+                AND r.driver_id = d.user_id
+          )
+        """,
+        order_id,
+    )
+
+    sent_count = 0
+
+    for driver in active_drivers:
+        try:
+            await bot.send_message(
+                driver["user_id"],
+                "🚕 НОВЫЙ ЗАКАЗ MOE TAXI!\n\n"
+                f"📍 Откуда: {from_address}\n"
+                f"🏁 Куда: {to_address}\n\n"
+                "Нажмите кнопку, чтобы принять заказ.",
+                reply_markup=accept_order_keyboard(order_id),
+            )
+            sent_count += 1
+
+        except Exception as error:
+            print(
+                f"Не удалось отправить заказ водителю "
+                f"{driver['user_id']}: {error}"
+            )
+
+    return sent_count
 
 
 @dp.message(CommandStart())
@@ -542,37 +619,16 @@ async def confirm_handler(message: Message):
         "Стоимость поездки вы обсудите напрямую с водителем."
     )
 
-    active_drivers = await db_pool.fetch(
-        """
-        SELECT user_id
-        FROM drivers
-        WHERE status = 'active'
-        """
+    sent_count = await send_order_to_drivers(
+        order_id,
+        data["from"],
+        data["to"],
     )
-
-    sent_count = 0
-
-    for driver in active_drivers:
-        try:
-            await bot.send_message(
-                driver["user_id"],
-                "🚕 НОВЫЙ ЗАКАЗ MOE TAXI!\n\n"
-                f"📍 Откуда: {data['from']}\n"
-                f"🏁 Куда: {data['to']}\n\n"
-                "Нажмите кнопку, чтобы принять заказ.",
-                reply_markup=accept_order_keyboard(order_id),
-            )
-            sent_count += 1
-        except Exception as error:
-            print(
-                f"Не удалось отправить заказ водителю "
-                f"{driver['user_id']}: {error}"
-            )
 
     if sent_count == 0:
         await message.answer(
             "⚠️ Сейчас нет доступных водителей. "
-            "Ваш заказ сохранён, но пока никому не доставлен."
+            "Ваш заказ сохранён и ожидает водителя."
         )
 
 
@@ -608,6 +664,12 @@ async def accept_order(callback: CallbackQuery):
             accepted_by = $2
         WHERE id = $1
           AND status = 'pending'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM taxi_order_rejections r
+              WHERE r.order_id = $1
+                AND r.driver_id = $2
+          )
         RETURNING passenger_id, from_address, to_address,
                   passenger_phone
         """,
@@ -617,8 +679,8 @@ async def accept_order(callback: CallbackQuery):
 
     if order is None:
         await callback.answer(
-            "❌ Этот заказ уже принял другой водитель "
-            "или он отменён.",
+            "❌ Этот заказ уже принят другим водителем, "
+            "отменён или недоступен вам.",
             show_alert=True,
         )
         await callback.message.edit_reply_markup(
@@ -635,7 +697,9 @@ async def accept_order(callback: CallbackQuery):
         f"Откуда: {order['from_address']}\n"
         f"Куда: {order['to_address']}\n\n"
         f"📱 Телефон пассажира: {order['passenger_phone']}\n\n"
-        "Свяжитесь с пассажиром и договоритесь о стоимости поездки."
+        "Свяжитесь с пассажиром и договоритесь о стоимости поездки.\n\n"
+        "Если вы не можете выполнить заказ, нажмите кнопку отмены.",
+        reply_markup=accepted_order_keyboard(order_id),
     )
 
     try:
@@ -656,6 +720,92 @@ async def accept_order(callback: CallbackQuery):
         )
 
     await callback.answer("Заказ закреплён за вами!")
+
+
+@dp.callback_query(
+    lambda callback: callback.data
+    and callback.data.startswith("order_cancel_")
+)
+async def cancel_accepted_order(callback: CallbackQuery):
+    driver_id = callback.from_user.id
+    order_id = int(callback.data.split("_")[-1])
+
+    async with db_pool.acquire() as connection:
+        async with connection.transaction():
+            order = await connection.fetchrow(
+                """
+                UPDATE taxi_orders
+                SET status = 'pending',
+                    accepted_by = NULL
+                WHERE id = $1
+                  AND accepted_by = $2
+                  AND status = 'accepted'
+                RETURNING passenger_id, from_address, to_address
+                """,
+                order_id,
+                driver_id,
+            )
+
+            if order is not None:
+                await connection.execute(
+                    """
+                    INSERT INTO taxi_order_rejections
+                    (order_id, driver_id)
+                    VALUES ($1, $2)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    order_id,
+                    driver_id,
+                )
+
+    if order is None:
+        await callback.answer(
+            "Этот заказ уже не закреплён за вами.",
+            show_alert=True,
+        )
+        return
+
+    await callback.message.edit_reply_markup(
+        reply_markup=None
+    )
+
+    await callback.message.answer(
+        "❌ Вы отменили принятый заказ.\n"
+        "Этот заказ больше не будет отправляться вам."
+    )
+
+    try:
+        await bot.send_message(
+            order["passenger_id"],
+            "⚠️ Водитель отменил ваш заказ.\n\n"
+            "Мы снова ищем другого водителя. "
+            "Пожалуйста, ожидайте."
+        )
+    except Exception as error:
+        print(
+            f"Не удалось уведомить пассажира "
+            f"{order['passenger_id']}: {error}"
+        )
+
+    sent_count = await send_order_to_drivers(
+        order_id,
+        order["from_address"],
+        order["to_address"],
+    )
+
+    if sent_count == 0:
+        try:
+            await bot.send_message(
+                order["passenger_id"],
+                "⚠️ Пока нет других доступных водителей.\n\n"
+                "Ваш заказ остаётся активным и ожидает водителя."
+            )
+        except Exception as error:
+            print(
+                f"Не удалось отправить сообщение пассажиру: {error}"
+            )
+
+    await callback.answer("Заказ отменён. Ищем другого водителя.")
 
 
 @dp.message()
