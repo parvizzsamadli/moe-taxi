@@ -1,6 +1,7 @@
 
 import asyncio
 import os
+import re
 import asyncpg
 
 from aiogram import Bot, Dispatcher
@@ -28,6 +29,17 @@ db_pool = None
 orders = {}
 drivers = {}
 driver_requests = {}
+
+
+def is_valid_phone(phone: str) -> bool:
+    phone = phone.strip()
+
+    if not re.fullmatch(r"[0-9+()\-\s]+", phone):
+        return False
+
+    digits = re.sub(r"\D", "", phone)
+
+    return 7 <= len(digits) <= 15
 
 
 async def connect_db():
@@ -499,6 +511,14 @@ async def confirm_handler(message: Message):
         )
         return
 
+    if not is_valid_phone(data["phone"]):
+        data["step"] = "phone"
+        await message.answer(
+            "⚠️ В заказе указан некорректный номер.\n"
+            "Отправьте номер телефона ещё раз."
+        )
+        return
+
     order_id = await db_pool.fetchval(
         """
         INSERT INTO taxi_orders
@@ -615,7 +635,7 @@ async def accept_order(callback: CallbackQuery):
         "✅ Вы приняли заказ!\n\n"
         f"Откуда: {order['from_address']}\n"
         f"Куда: {order['to_address']}\n\n"
-        f"Телефон пассажир: {order['passenger_phone']}\n\n"
+        f"📱 Телефон пассажира: {order['passenger_phone']}\n\n"
         "Свяжитесь с пассажиром и договоритесь о стоимости поездки."
     )
 
@@ -673,13 +693,21 @@ async def get_address(message: Message):
         data["step"] = "phone"
 
         await message.answer(
-            "📱 Теперь отправьте свой номер телефона, "
-            "чтобы водитель мог с вами связаться."
+            "📱 Теперь отправьте свой номер телефона.\n\n"
+            "Например: +7 900 123-45-67"
         )
         return
 
     if data["step"] == "phone":
-        data["phone"] = text
+        if not is_valid_phone(text):
+            await message.answer(
+                "⚠️ Это не похоже на номер телефона.\n\n"
+                "Введите номер ещё раз, например:\n"
+                "+7 900 123-45-67"
+            )
+            return
+
+        data["phone"] = text.strip()
         data["step"] = "confirm"
 
         await message.answer(
