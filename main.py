@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 import asyncpg
@@ -40,6 +41,7 @@ async def connect_db():
     print("PostgreSQL подключён!")
 
     driver_rows = await db_pool.fetch("SELECT * FROM drivers")
+
     for row in driver_rows:
         drivers[row["user_id"]] = {
             "name": row["name"],
@@ -52,6 +54,7 @@ async def connect_db():
     request_rows = await db_pool.fetch(
         "SELECT * FROM driver_requests"
     )
+
     for row in request_rows:
         driver_requests[row["user_id"]] = {
             "name": row["name"],
@@ -81,6 +84,19 @@ def driver_keyboard(user_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def activation_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🟢 Активировать",
+                    callback_data=f"activate_{user_id}",
+                )
+            ]
+        ]
+    )
+
+
 @dp.message(CommandStart())
 async def start_handler(message: Message):
     await message.answer(
@@ -95,6 +111,7 @@ async def start_handler(message: Message):
 @dp.message(Command("order"))
 async def order_handler(message: Message):
     orders[message.from_user.id] = {"step": "from"}
+
     await message.answer(
         "🚕 Напишите адрес, откуда вас забрать."
     )
@@ -116,9 +133,17 @@ async def driver_handler(message: Message):
     user_id = message.from_user.id
 
     if user_id in drivers:
-        await message.answer(
-            "Вы уже зарегистрированы как водитель."
-        )
+        status = drivers[user_id]["status"]
+
+        if status == "active":
+            await message.answer(
+                "🟢 Вы уже активированы как водитель MOE TAXI."
+            )
+        else:
+            await message.answer(
+                "✅ Ваша регистрация одобрена.\n\n"
+                "Ожидайте активации администратора."
+            )
         return
 
     if user_id in driver_requests:
@@ -128,10 +153,51 @@ async def driver_handler(message: Message):
         return
 
     driver_requests[user_id] = {"step": "name"}
+
     await message.answer(
         "🚕 Регистрация водителя MOE TAXI\n\n"
         "Напишите ваше ФИО."
     )
+
+
+@dp.message(Command("activate_list"))
+async def activate_list_handler(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer(
+            "⛔ У вас нет прав администратора."
+        )
+        return
+
+    rows = await db_pool.fetch(
+        """
+        SELECT user_id, name, phone, car, car_number, status
+        FROM drivers
+        WHERE status IN ('approved', 'pending_activation')
+        ORDER BY name
+        """
+    )
+
+    if not rows:
+        await message.answer(
+            "Нет водителей, ожидающих активации."
+        )
+        return
+
+    await message.answer(
+        f"🚕 Водители, ожидающие активации: {len(rows)}"
+    )
+
+    for row in rows:
+        await message.answer(
+            "👤 Водитель MOE TAXI\n\n"
+            f"ФИО: {row['name']}\n"
+            f"Телефон: {row['phone']}\n"
+            f"Автомобиль: {row['car']}\n"
+            f"Номер: {row['car_number']}\n"
+            f"Telegram ID: {row['user_id']}\n"
+            f"Статус: {row['status']}",
+            reply_markup=activation_keyboard(row["user_id"]),
+        )
 
 
 @dp.message(
@@ -156,12 +222,14 @@ async def driver_registration(message: Message):
     if data["step"] == "name":
         data["name"] = text
         data["step"] = "phone"
+
         await message.answer("📱 Отправьте номер телефона.")
         return
 
     if data["step"] == "phone":
         data["phone"] = text
         data["step"] = "car"
+
         await message.answer(
             "🚗 Укажите марку и модель автомобиля."
         )
@@ -170,6 +238,7 @@ async def driver_registration(message: Message):
     if data["step"] == "car":
         data["car"] = text
         data["step"] = "number"
+
         await message.answer(
             "🔢 Укажите государственный номер автомобиля."
         )
@@ -255,13 +324,13 @@ async def driver_decision(callback: CallbackQuery):
             """
             INSERT INTO drivers
             (user_id, name, phone, car, car_number, status)
-            VALUES ($1, $2, $3, $4, $5, 'approved')
+            VALUES ($1, $2, $3, $4, $5, 'pending_activation')
             ON CONFLICT (user_id) DO UPDATE SET
                 name = EXCLUDED.name,
                 phone = EXCLUDED.phone,
                 car = EXCLUDED.car,
                 car_number = EXCLUDED.car_number,
-                status = 'approved'
+                status = 'pending_activation'
             """,
             user_id,
             data["name"],
@@ -275,7 +344,7 @@ async def driver_decision(callback: CallbackQuery):
             "phone": data["phone"],
             "car": data["car"],
             "number": data["number"],
-            "status": "approved",
+            "status": "pending_activation",
         }
 
         await db_pool.execute(
@@ -286,13 +355,15 @@ async def driver_decision(callback: CallbackQuery):
         await bot.send_message(
             user_id,
             "✅ Ваша регистрация в MOE TAXI одобрена!\n\n"
-            "Для получения заказов необходимо активировать доступ.",
+            "⏳ Ожидайте активации администратором."
         )
 
         await callback.message.edit_reply_markup(
             reply_markup=None
         )
-        await callback.message.answer("✅ Водитель одобрен.")
+        await callback.message.answer(
+            "✅ Водитель одобрен. Ожидает активации."
+        )
 
     elif action == "reject":
         await db_pool.execute(
@@ -302,7 +373,7 @@ async def driver_decision(callback: CallbackQuery):
 
         await bot.send_message(
             user_id,
-            "❌ Ваша заявка на регистрацию отклонена.",
+            "❌ Ваша заявка на регистрацию отклонена."
         )
 
         await callback.message.edit_reply_markup(
@@ -312,6 +383,63 @@ async def driver_decision(callback: CallbackQuery):
 
     driver_requests.pop(user_id, None)
     await callback.answer()
+
+
+@dp.callback_query(
+    lambda callback: callback.data
+    and callback.data.startswith("activate_")
+)
+async def activate_driver(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer(
+            "У вас нет прав администратора.",
+            show_alert=True,
+        )
+        return
+
+    user_id = int(callback.data.split("_", 1)[1])
+
+    row = await db_pool.fetchrow(
+        """
+        UPDATE drivers
+        SET status = 'active'
+        WHERE user_id = $1
+          AND status IN ('approved', 'pending_activation')
+        RETURNING user_id, name, phone, car, car_number, status
+        """,
+        user_id,
+    )
+
+    if row is None:
+        await callback.answer(
+            "Водитель уже активирован или не найден.",
+            show_alert=True,
+        )
+        return
+
+    drivers[user_id] = {
+        "name": row["name"],
+        "phone": row["phone"],
+        "car": row["car"],
+        "number": row["car_number"],
+        "status": "active",
+    }
+
+    await bot.send_message(
+        user_id,
+        "🟢 Ваш доступ к MOE TAXI активирован!\n\n"
+        "Теперь вы можете выходить на линию."
+    )
+
+    await callback.message.edit_reply_markup(
+        reply_markup=None
+    )
+
+    await callback.message.answer(
+        f"✅ Водитель {row['name']} активирован."
+    )
+
+    await callback.answer("Водитель активирован!")
 
 
 @dp.message(Command("confirm"))
