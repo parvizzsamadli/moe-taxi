@@ -569,7 +569,66 @@ async def activate_driver(callback: CallbackQuery):
     )
 
     await callback.answer("Водитель активирован!")
+@dp.message(Command("check"))
+async def check_order_handler(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Нет доступа.")
+        return
 
+    order = await db_pool.fetchrow(
+        """
+        SELECT id, status
+        FROM taxi_orders
+        WHERE status = 'pending'
+        ORDER BY id DESC
+        LIMIT 1
+        """
+    )
+
+    if order is None:
+        await message.answer("Нет активных заказов для проверки.")
+        return
+
+    active_count = await db_pool.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM drivers
+        WHERE status = 'active'
+        """
+    )
+
+    rejected_count = await db_pool.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM taxi_order_rejections
+        WHERE order_id = $1
+        """,
+        order["id"],
+    )
+
+    available = await db_pool.fetch(
+        """
+        SELECT d.user_id
+        FROM drivers d
+        WHERE d.status = 'active'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM taxi_order_rejections r
+              WHERE r.order_id = $1
+                AND r.driver_id = d.user_id
+          )
+        """,
+        order["id"],
+    )
+
+    await message.answer(
+        "🔎 ПРОВЕРКА ПОВТОРНОЙ РАССЫЛКИ\n\n"
+        f"Заказ: №{order['id']}\n"
+        f"Статус: {order['status']}\n"
+        f"Активных водителей: {active_count}\n"
+        f"Отказавшихся водителей: {rejected_count}\n"
+        f"Доступных для рассылки: {len(available)}"
+    )
 
 @dp.message(Command("confirm"))
 async def confirm_handler(message: Message):
