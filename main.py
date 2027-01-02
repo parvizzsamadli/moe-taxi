@@ -1,4 +1,3 @@
-
 import asyncio
 import os
 import re
@@ -248,8 +247,6 @@ async def send_order_to_drivers(
                 f"📍 Откуда: {from_address}\n"
                 f"🏁 Куда: {to_address}\n"
                 f"👥 Пассажиров: {order['passenger_count']}\n\n"
-                "Если нужно, позвоните пассажиру для уточнения "
-                "адреса и деталей.\n\n"
                 "Нажмите кнопку, чтобы предложить свою цену.",
                 reply_markup=accept_order_keyboard(order_id),
             )
@@ -1108,46 +1105,62 @@ async def passenger_reject_price(callback: CallbackQuery):
     order_id = int(callback.data.split("_")[-1])
     passenger_id = callback.from_user.id
 
+    # Сначала сохраняем ID водителя, затем сбрасываем назначение.
     async with db_pool.acquire() as connection:
         async with connection.transaction():
             order = await connection.fetchrow(
                 """
-                UPDATE taxi_orders
-                SET status = 'pending',
-                    accepted_by = NULL,
-                    proposed_price = NULL
+                SELECT accepted_by, from_address, to_address
+                FROM taxi_orders
                 WHERE id = $1
                   AND passenger_id = $2
                   AND status = 'offered'
-                RETURNING accepted_by, from_address, to_address
+                FOR UPDATE
                 """,
                 order_id,
                 passenger_id,
             )
 
-            # Водителя, чью цену отклонили, исключаем
             if order is not None:
-                driver_id = await connection.fetchval(
+                await connection.execute(
                     """
-                    SELECT accepted_by
-                    FROM taxi_orders
+                    UPDATE taxi_orders
+                    SET status = 'pending',
+                        accepted_by = NULL,
+                        proposed_price = NULL
                     WHERE id = $1
                     """,
                     order_id,
                 )
 
-                # accepted_by уже очищен, поэтому берём водителя
-                # из предыдущего сообщения ниже через отдельный запрос
-                # в этой версии водитель сохраняется до сброса.
-    
-    # Повторно получаем ID водителя из истории предложения
-    # для надёжной обработки используем запись до изменения статуса.
+                if order["accepted_by"] is not None:
+                    await connection.execute(
+                        """
+                        INSERT INTO taxi_order_rejections
+                        (order_id, driver_id)
+                        VALUES ($1, $2)
+                        ON CONFLICT DO NOTHING
+                        """,
+                        order_id,
+                        order["accepted_by"],
+                    )
+
     if order is None:
         await callback.answer(
             "Предложение уже недоступно.",
             show_alert=True,
         )
         return
+
+    if order["accepted_by"] is not None:
+        driver_price_states.pop(order["accepted_by"], None)
+        try:
+            await bot.send_message(
+                order["accepted_by"],
+                f"❌ Пассажир отказался от вашей цены по заказу №{order_id}.",
+            )
+        except Exception as error:
+            print(f"Не удалось уведомить водителя: {error}")
 
     await callback.message.edit_reply_markup(
         reply_markup=None
