@@ -539,8 +539,7 @@ async def confirm_handler(message: Message):
                 driver["user_id"],
                 "🚕 НОВЫЙ ЗАКАЗ MOE TAXI!\n\n"
                 f"📍 Откуда: {data['from']}\n"
-                f"🏁 Куда: {data['to']}\n"
-                f"📱 Телефон пассажира: {data['phone']}\n\n"
+                f"🏁 Куда: {data['to']}\n\n"
                 "Нажмите кнопку, чтобы принять заказ.",
                 reply_markup=accept_order_keyboard(order_id),
             )
