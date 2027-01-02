@@ -16,11 +16,18 @@ from dotenv import load_dotenv
 load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = 8102873737
+ADMIN_IDS = {
+    int(x.strip())
+    for x in os.getenv("ADMIN_IDS", "8102873737").split(",")
+    if x.strip().isdigit()
+}
 ADMIN_PHONE = os.getenv("ADMIN_PHONE", "").strip()
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN не найден")
+
+if not ADMIN_IDS:
+    raise RuntimeError("ADMIN_IDS не настроен")
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
@@ -33,14 +40,21 @@ driver_requests = {}
 # Ожидаемые ответы водителей с ценой
 driver_price_states = {}
 
+# Состояния создания рекламных рассылок администраторами
+broadcast_states = {}
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in ADMIN_IDS
+
 
 def is_valid_phone(phone: str) -> bool:
     phone = phone.strip()
 
-    if not re.fullmatch(r"[0-9+()\-\s]+", phone):
+    if not re.fullmatch(r"[0-9+()\\-\\s]+", phone):
         return False
 
-    digits = re.sub(r"\D", "", phone)
+    digits = re.sub(r"\\D", "", phone)
     return 7 <= len(digits) <= 15
 
 
@@ -53,6 +67,69 @@ def admin_call_keyboard():
                     callback_data="call_admin",
                 )
             ]
+        ]
+    )
+
+
+def admin_menu_keyboard():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📢 Рекламная рассылка",
+                    callback_data="broadcast_start",
+                )
+            ]
+        ]
+    )
+
+
+def broadcast_audience_keyboard():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="👥 Все пассажиры",
+                    callback_data="broadcast_passengers",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🚕 Все водители",
+                    callback_data="broadcast_drivers",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📢 Пассажиры и водители",
+                    callback_data="broadcast_all",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Отмена",
+                    callback_data="broadcast_cancel",
+                )
+            ],
+        ]
+    )
+
+
+def broadcast_confirm_keyboard():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Подтвердить рассылку",
+                    callback_data="broadcast_confirm",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить",
+                    callback_data="broadcast_cancel",
+                )
+            ],
         ]
     )
 
@@ -399,7 +476,7 @@ async def driver_handler(message: Message):
 
 @dp.message(Command("activate_list"))
 async def activate_list_handler(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_admin(message.from_user.id):
         await message.answer("⛔ У вас нет прав администратора.")
         return
 
@@ -511,19 +588,26 @@ async def driver_registration(message: Message):
 
         data["step"] = "pending"
 
-        await bot.send_message(
-            ADMIN_ID,
-            "🚕 Новая заявка водителя MOE TAXI!\n\n"
-            f"ФИО: {data['name']}\n"
-            f"Телефон: {data['phone']}\n"
-            f"Автомобиль: {data['car']}\n"
-            f"Номер: {data['number']}\n"
-            f"Telegram ID: {user_id}",
-            reply_markup=driver_keyboard(user_id),
-        )
+        for admin_id in ADMIN_IDS:
+            try:
+                await bot.send_message(
+                    admin_id,
+                    "🚕 Новая заявка водителя MOE TAXI!\n\n"
+                    f"ФИО: {data['name']}\n"
+                    f"Телефон: {data['phone']}\n"
+                    f"Автомобиль: {data['car']}\n"
+                    f"Номер: {data['number']}\n"
+                    f"Telegram ID: {user_id}",
+                    reply_markup=driver_keyboard(user_id),
+                )
+            except Exception as error:
+                print(
+                    f"Не удалось уведомить администратора "
+                    f"{admin_id}: {error}"
+                )
 
         await message.answer(
-            "✅ Заявка отправлена администратору!\n"
+            "✅ Заявка отправлена администраторам!\n"
             "Ожидайте подтверждения.",
             reply_markup=admin_call_keyboard(),
         )
@@ -538,7 +622,7 @@ async def driver_registration(message: Message):
     and callback.data.startswith(("approve_", "reject_"))
 )
 async def driver_decision(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_admin(callback.from_user.id):
         await callback.answer(
             "У вас нет прав администратора.",
             show_alert=True,
@@ -643,7 +727,7 @@ async def driver_decision(callback: CallbackQuery):
     and callback.data.startswith("activate_")
 )
 async def activate_driver(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_admin(callback.from_user.id):
         await callback.answer(
             "У вас нет прав администратора.",
             show_alert=True,
@@ -702,7 +786,7 @@ async def activate_driver(callback: CallbackQuery):
 
 @dp.message(Command("check"))
 async def check_order_handler(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_admin(message.from_user.id):
         await message.answer("⛔ Нет доступа.")
         return
 
@@ -939,7 +1023,7 @@ async def driver_send_price(message: Message):
         return
 
     price = message.text.strip()
-    price_digits = re.sub(r"\s+", "", price)
+    price_digits = re.sub(r"\\s+", "", price)
 
     if not price_digits.isdigit() or not (1 <= int(price_digits) <= 1000000):
         await message.answer(
@@ -1105,7 +1189,6 @@ async def passenger_reject_price(callback: CallbackQuery):
     order_id = int(callback.data.split("_")[-1])
     passenger_id = callback.from_user.id
 
-    # Сначала сохраняем ID водителя, затем сбрасываем назначение.
     async with db_pool.acquire() as connection:
         async with connection.transaction():
             order = await connection.fetchrow(
@@ -1272,6 +1355,212 @@ async def cancel_accepted_order(callback: CallbackQuery):
         )
 
     await callback.answer("Заказ отменён. Ищем другого водителя.")
+
+
+# =========================
+# АДМИН-ПАНЕЛЬ И РЕКЛАМНЫЕ РАССЫЛКИ
+# =========================
+
+@dp.message(Command("admin"))
+async def admin_handler(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ У вас нет прав администратора.")
+        return
+
+    await message.answer(
+        "⚙️ АДМИН-ПАНЕЛЬ MOE TAXI\n\n"
+        "Выберите раздел:",
+        reply_markup=admin_menu_keyboard(),
+    )
+
+
+@dp.callback_query(lambda callback: callback.data == "broadcast_start")
+async def broadcast_start(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("У вас нет прав администратора.", show_alert=True)
+        return
+
+    await callback.message.answer(
+        "📢 РЕКЛАМНАЯ РАССЫЛКА\n\nВыберите получателей:",
+        reply_markup=broadcast_audience_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(
+    lambda callback: callback.data in (
+        "broadcast_passengers",
+        "broadcast_drivers",
+        "broadcast_all",
+    )
+)
+async def broadcast_choose_audience(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("У вас нет прав администратора.", show_alert=True)
+        return
+
+    audience_map = {
+        "broadcast_passengers": "passengers",
+        "broadcast_drivers": "drivers",
+        "broadcast_all": "all",
+    }
+    broadcast_states[callback.from_user.id] = {
+        "step": "text",
+        "audience": audience_map[callback.data],
+    }
+
+    await callback.message.answer(
+        "✍️ Отправьте текст рекламного сообщения.\n\n"
+        "Для отмены используйте команду /cancel_broadcast."
+    )
+    await callback.answer()
+
+
+@dp.message(Command("cancel_broadcast"))
+async def broadcast_cancel_command(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+
+    broadcast_states.pop(message.from_user.id, None)
+    await message.answer("❌ Создание рассылки отменено.")
+
+
+@dp.callback_query(lambda callback: callback.data == "broadcast_cancel")
+async def broadcast_cancel(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("У вас нет прав администратора.", show_alert=True)
+        return
+
+    broadcast_states.pop(callback.from_user.id, None)
+    await callback.message.answer("❌ Рассылка отменена.")
+    await callback.answer()
+
+
+@dp.message(
+    lambda message: message.from_user.id in broadcast_states
+    and broadcast_states[message.from_user.id].get("step") == "text"
+)
+async def broadcast_receive_text(message: Message):
+    admin_id = message.from_user.id
+
+    if not is_admin(admin_id):
+        return
+
+    if not message.text or not message.text.strip():
+        await message.answer("Пожалуйста, отправьте рекламный текст сообщением.")
+        return
+
+    state = broadcast_states.get(admin_id)
+    if not state or state.get("step") != "text":
+        return
+
+    state["text"] = message.text.strip()
+    state["step"] = "confirm"
+
+    audience_names = {
+        "passengers": "Все пассажиры, оформившие заказ",
+        "drivers": "Все зарегистрированные водители",
+        "all": "Пассажиры и водители",
+    }
+
+    await message.answer(
+        "👁 ПРЕДПРОСМОТР РАССЫЛКИ\n\n"
+        f"👥 Получатели: {audience_names[state['audience']]}\n\n"
+        "──────────────\n"
+        f"{state['text']}\n"
+        "──────────────\n\n"
+        "Проверьте текст. Отправить рассылку?",
+        reply_markup=broadcast_confirm_keyboard(),
+    )
+
+
+@dp.callback_query(lambda callback: callback.data == "broadcast_confirm")
+async def broadcast_confirm(callback: CallbackQuery):
+    admin_id = callback.from_user.id
+
+    if not is_admin(admin_id):
+        await callback.answer("У вас нет прав администратора.", show_alert=True)
+        return
+
+    state = broadcast_states.get(admin_id)
+    if not state or state.get("step") != "confirm":
+        await callback.answer(
+            "Эта рассылка уже обработана или отменена.",
+            show_alert=True,
+        )
+        return
+
+    # Блокируем повторное нажатие до завершения отправки.
+    state["step"] = "sending"
+    audience = state["audience"]
+    advertising_text = state["text"]
+
+    if audience == "passengers":
+        recipients = await db_pool.fetch(
+            """
+            SELECT DISTINCT passenger_id AS user_id
+            FROM taxi_orders
+            """
+        )
+    elif audience == "drivers":
+        recipients = await db_pool.fetch(
+            """
+            SELECT user_id
+            FROM drivers
+            """
+        )
+    else:
+        recipients = await db_pool.fetch(
+            """
+            SELECT passenger_id AS user_id
+            FROM taxi_orders
+            UNION
+            SELECT user_id
+            FROM drivers
+            """
+        )
+
+    recipient_ids = list(dict.fromkeys(row["user_id"] for row in recipients))
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    progress_message = await callback.message.answer(
+        "📢 Рассылка началась.\n"
+        f"Получателей: {len(recipient_ids)}\n\n"
+        "Пожалуйста, дождитесь итоговой статистики."
+    )
+    await callback.answer("Рассылка запущена.")
+
+    success = 0
+    failed = 0
+
+    for user_id in recipient_ids:
+        try:
+            await bot.send_message(
+                chat_id=user_id,
+                text=advertising_text,
+            )
+            success += 1
+        except Exception as error:
+            failed += 1
+            print(f"Ошибка рассылки пользователю {user_id}: {error}")
+
+        # Небольшая пауза, чтобы не превышать ограничения Telegram.
+        await asyncio.sleep(0.05)
+
+    broadcast_states.pop(admin_id, None)
+
+    result_text = (
+        "✅ РАССЫЛКА ЗАВЕРШЕНА!\n\n"
+        f"👥 Всего получателей: {len(recipient_ids)}\n"
+        f"✅ Успешно отправлено: {success}\n"
+        f"❌ Не доставлено: {failed}"
+    )
+
+    await progress_message.edit_text(result_text)
+    await callback.message.answer(
+        "Вы можете начать новую рассылку через админ-панель.",
+        reply_markup=admin_menu_keyboard(),
+    )
 
 
 # =========================
