@@ -51,10 +51,10 @@ def is_admin(user_id: int) -> bool:
 def is_valid_phone(phone: str) -> bool:
     phone = phone.strip()
 
-    if not re.fullmatch(r"[0-9+()\\-\\s]+", phone):
+    if not re.fullmatch(r"[0-9+()\-\s]+", phone):
         return False
 
-    digits = re.sub(r"\\D", "", phone)
+    digits = re.sub(r"\D", "", phone)
     return 7 <= len(digits) <= 15
 
 
@@ -76,10 +76,16 @@ def admin_menu_keyboard():
         inline_keyboard=[
             [
                 InlineKeyboardButton(
+                    text="👥 Статистика пользователей",
+                    callback_data="admin_stats",
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="📢 Рекламная рассылка",
                     callback_data="broadcast_start",
                 )
-            ]
+            ],
         ]
     )
 
@@ -1023,7 +1029,7 @@ async def driver_send_price(message: Message):
         return
 
     price = message.text.strip()
-    price_digits = re.sub(r"\\s+", "", price)
+    price_digits = re.sub(r"\s+", "", price)
 
     if not price_digits.isdigit() or not (1 <= int(price_digits) <= 1000000):
         await message.answer(
@@ -1372,6 +1378,57 @@ async def admin_handler(message: Message):
         "Выберите раздел:",
         reply_markup=admin_menu_keyboard(),
     )
+
+
+@dp.callback_query(lambda callback: callback.data == "admin_stats")
+async def admin_stats_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("У вас нет прав администратора.", show_alert=True)
+        return
+
+    stats = await db_pool.fetchrow(
+        """
+        WITH local_day AS (
+            SELECT
+                (
+                    date_trunc('day', NOW() AT TIME ZONE 'Asia/Vladivostok')
+                    AT TIME ZONE 'Asia/Vladivostok'
+                ) AT TIME ZONE 'UTC' AS day_start,
+                (
+                    date_trunc('day', NOW() AT TIME ZONE 'Asia/Vladivostok')
+                    + INTERVAL '1 day'
+                ) AT TIME ZONE 'Asia/Vladivostok' AT TIME ZONE 'UTC' AS day_end
+        )
+        SELECT
+            (SELECT COUNT(DISTINCT passenger_id) FROM taxi_orders) AS passengers,
+            (SELECT COUNT(DISTINCT user_id) FROM drivers) AS drivers,
+            (SELECT COUNT(*) FROM taxi_orders) AS total_orders,
+            (
+                SELECT COUNT(*)
+                FROM taxi_orders, local_day
+                WHERE created_at >= local_day.day_start
+                  AND created_at < local_day.day_end
+            ) AS today_orders,
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT passenger_id AS user_id FROM taxi_orders
+                    UNION
+                    SELECT user_id FROM drivers
+                ) AS all_users
+            ) AS total_users
+        """
+    )
+
+    await callback.message.answer(
+        "📊 СТАТИСТИКА MOE TAXI\n\n"
+        f"👥 Всего пользователей: {stats['total_users']}\n"
+        f"🧍 Заказчиков: {stats['passengers']}\n"
+        f"🚕 Зарегистрированных водителей: {stats['drivers']}\n\n"
+        f"📅 Заказов сегодня: {stats['today_orders']}\n"
+        f"📦 Всего заказов за всё время: {stats['total_orders']}"
+    )
+    await callback.answer()
 
 
 @dp.callback_query(lambda callback: callback.data == "broadcast_start")
